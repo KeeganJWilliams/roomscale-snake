@@ -4,6 +4,7 @@ of the game must run without it.
 
 import asyncio
 import importlib.util
+import types
 import pathlib
 import tempfile
 import threading
@@ -102,6 +103,52 @@ class TestPairingErrors(unittest.TestCase):
             thread.join(timeout=5)
         self.assertFalse(thread.is_alive(), "the client thread honours stop")
         self.assertEqual(statuses[0], False)
+
+
+@unittest.skipUnless(HAS_AIOHOMEKIT, "aiohomekit not installed")
+class TestRediscover(unittest.TestCase):
+    """The pairing file's address goes stale whenever the FP2 moves."""
+
+    def _session(self, controller):
+        from input.fp2.client import _PairingSession
+
+        session = _PairingSession(parse(RAW_CONFIG))
+        session._controller = controller
+        return session
+
+    def test_the_accessory_is_looked_up_by_its_pairing_id(self):
+        from input.fp2.client import DISCOVERY_TIMEOUT_S
+
+        calls = []
+
+        class Controller:
+            async def async_find(self, device_id, timeout=None):
+                calls.append((device_id, timeout))
+                return object()
+
+        session = self._session(Controller())
+        asyncio.run(session._rediscover(types.SimpleNamespace(id="E5:67:27:C4:07:73")))
+        self.assertEqual(calls, [("E5:67:27:C4:07:73", DISCOVERY_TIMEOUT_S)])
+
+    def test_a_sensor_that_cannot_be_found_falls_back_instead_of_raising(self):
+        from aiohomekit.exceptions import AccessoryNotFoundError
+
+        class Controller:
+            async def async_find(self, device_id, timeout=None):
+                raise AccessoryNotFoundError(device_id)
+
+        session = self._session(Controller())
+        with self.assertLogs("input.fp2.client", level="WARNING"):
+            asyncio.run(session._rediscover(types.SimpleNamespace(id="AA:BB")))
+
+    def test_a_discovery_timeout_also_falls_back(self):
+        class Controller:
+            async def async_find(self, device_id, timeout=None):
+                raise asyncio.TimeoutError
+
+        session = self._session(Controller())
+        with self.assertLogs("input.fp2.client", level="WARNING"):
+            asyncio.run(session._rediscover(types.SimpleNamespace(id="AA:BB")))
 
 
 @unittest.skipUnless(HAS_AIOHOMEKIT, "aiohomekit not installed")

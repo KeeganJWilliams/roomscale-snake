@@ -15,6 +15,7 @@ import logging
 
 from aiohomekit import Controller
 from aiohomekit.characteristic_cache import CharacteristicCacheFile
+from aiohomekit.exceptions import AccessoryNotFoundError
 from aiohomekit.uuid import normalize_uuid
 from aiohomekit.zeroconf import ZeroconfServiceListener
 from zeroconf.asyncio import AsyncServiceBrowser, AsyncZeroconf
@@ -32,6 +33,7 @@ NAME = normalize_uuid("23")
 HAP_SERVICES = ["_hap._tcp.local.", "_hap._udp.local."]
 POLL_INTERVAL_S = 0.2
 MAX_BACKOFF_S = 30.0
+DISCOVERY_TIMEOUT_S = 10.0
 
 
 def find_zone_sensors(accessories):
@@ -206,15 +208,34 @@ class _PairingSession:
         try:
             self._controller.load_data(str(self.config.pairing_file))
             try:
-                return self._controller.aliases[self.config.alias]
+                pairing = self._controller.aliases[self.config.alias]
             except KeyError:
                 raise PairingMissing(
                     f"no pairing called {self.config.alias!r} in "
                     f"{self.config.pairing_file}. Known aliases: "
                     f"{', '.join(self._controller.aliases) or 'none'}.") from None
+            await self._rediscover(pairing)
+            return pairing
         except BaseException:
             await self.__aexit__(*(None, None, None))
             raise
+
+    async def _rediscover(self, pairing):
+        """Let zeroconf locate the accessory before anything dials it.
+
+        The pairing file remembers the IP and port the FP2 had when it was
+        paired. A sensor that has rejoined the network answers somewhere
+        else, and connecting on the stale address just times out until the
+        backoff gives up. Discovery refreshes the address; if it turns up
+        nothing we go ahead on the stored one anyway and let the normal
+        retry loop deal with the failure.
+        """
+        try:
+            await self._controller.async_find(pairing.id,
+                                              timeout=DISCOVERY_TIMEOUT_S)
+        except (AccessoryNotFoundError, asyncio.TimeoutError):
+            log.warning("zeroconf did not find %s in %.0fs; trying the address "
+                        "stored at pairing time", pairing.id, DISCOVERY_TIMEOUT_S)
 
     async def __aexit__(self, *exc_info):
         if self._controller is not None:
