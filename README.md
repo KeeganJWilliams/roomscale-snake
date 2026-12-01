@@ -193,6 +193,40 @@ immediately with a message - that's a setup mistake worth catching early.
 `aiohomekit` is imported only by `input/fp2/client.py`, so the rest of the
 game runs on a machine that never installed it.
 
+## Running a study session
+
+The study compares two conditions, with the same speed, grid, steering,
+d-pad panel and tutorial in both:
+
+- **full**: the scanned physical objects (portals, keys, gates, walls) are
+  on the board, and ambient feedback is on.
+- **baseline**: movement only. The board is empty and there's no ambient
+  feedback.
+
+```
+python main.py --fullscreen --input both --camera 1 --participant P03
+python main.py --fullscreen --input both --camera 1 --participant P03 --condition baseline
+```
+
+Facilitator keys:
+
+- **F2** (between rounds) switches condition. The scanned layout is kept,
+  so you can go full -> baseline -> full without rescanning. The window
+  title and a notice show the current condition.
+- **H** (during a round) logs that you helped the player.
+- **C** scans the wall (full condition only). **T** starts the tutorial.
+
+Every round is logged to `telemetry/logs/rounds_<participant>_<time>.csv`,
+one row per round, written as soon as it ends: condition, duration (active
+and paused), how it ended (`collision:wall`, `collision:self`, `won`,
+`quit`...), score, length, turns, pauses and how many came from leaving
+the pad, portals/keys/gates used, assists, the objects on the board, input
+and speed. Tutorial runs go to `tutorial_<participant>_<time>.csv`.
+`--no-telemetry` turns all logging off.
+
+Ambient code should only react when `Conditions.ambient_enabled` is true
+(see `study/conditions.py`).
+
 ## Telemetry (objective O3)
 
 With `--input fp2`, every zone event is logged to
