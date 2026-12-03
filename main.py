@@ -5,6 +5,13 @@ P pauses, F11 toggles fullscreen, T starts the tutorial (N skips a step,
 ESC leaves it), ESC quits. With --camera, C scans the
 wall's ArUco markers between rounds and loads them as the level.
 
+User study (facilitator keys): F2 switches between the full game and the
+movement-only baseline between rounds; H marks that you helped the player
+this round. Every round is logged to telemetry/logs/rounds_*.csv:
+
+    python main.py --fullscreen --input fp2 --camera 1 --participant P03
+    python main.py ... --condition baseline
+
 Steering can come from the keyboard, from the Aqara FP2 floor d-pad, or
 both at once:
 
@@ -29,6 +36,8 @@ from engine import Game, GameState, Layout, Ticker
 from input import PlayerFound, PlayerLost, Turn
 from input.keyboard import KeyboardInput
 from render.screen import ScreenRenderer
+from study import CONDITIONS, Conditions
+from telemetry.round_log import RoundLog
 from telemetry.tutorial_log import write_tutorial_log
 
 FPS = 60
@@ -69,7 +78,13 @@ def parse_args():
     parser.add_argument("--fake", metavar="SCRIPT",
                         help="replay a scripted FP2 event file instead of the sensor")
     parser.add_argument("--no-telemetry", action="store_true",
-                        help="skip the FP2 zone-event CSV in telemetry/logs/")
+                        help="write no logs to telemetry/logs/ (FP2 zone events, "
+                             "rounds, tutorial runs)")
+    parser.add_argument("--condition", choices=CONDITIONS, default="full",
+                        help="study condition: full (physical objects) or baseline "
+                             "(movement only, empty board). F2 switches between rounds")
+    parser.add_argument("--participant", default="",
+                        help="participant ID for the logs, e.g. P03")
     parser.add_argument("--demo-objects", action="store_true",
                         help="add sample portals, keys, and gates (needs at least 20x15)")
     parser.add_argument("--camera", metavar="SOURCE",
@@ -89,7 +104,7 @@ def start_tutorial(game, pad, speed):
                     else None, speed=speed)
 
 
-def scan_objects(game, renderer, screen, scanner):
+def scan_objects(game, renderer, screen, scanner, conditions):
     """Show the calibration screen, scan the wall, and load what was found.
     Only called between rounds, so the map stays frozen during play."""
     from objects.layout_builder import summarize
@@ -104,12 +119,19 @@ def scan_objects(game, renderer, screen, scanner):
         log.warning("scan failed: %s", exc)
         renderer.show_notice([f"Scan failed: {exc}"])
         return
-    game.load_layout(result.layout)
+    conditions.full_layout = result.layout
+    game.load_layout(conditions.layout())
     log.info("scan loaded %s (calibration error %.2f cells)",
              summarize(result.layout), result.calibration.rms_error_cells)
     for warning in result.warnings:
         log.warning("scan: %s", warning)
     renderer.show_notice([f"Scanned: {summarize(result.layout)}"] + result.warnings)
+
+
+def set_caption(conditions, participant):
+    """Window title shows the session setup, for the facilitator."""
+    who = f"  {participant}" if participant else ""
+    pygame.display.set_caption(f"Room-Scale Snake [{conditions.current}]{who}")
 
 
 def build_fp2_source(args):
@@ -166,16 +188,20 @@ def main():
         return 2
 
     pygame.init()
-    pygame.display.set_caption("Room-Scale Snake")
     flags = pygame.FULLSCREEN if args.fullscreen else pygame.RESIZABLE
     screen = pygame.display.set_mode(WINDOW_SIZE, flags)
     clock = pygame.time.Clock()
 
-    layout = DEMO_LAYOUT if args.demo_objects else None
-    game = Game(width=args.cols, height=args.rows, layout=layout)
+    conditions = Conditions(args.condition,
+                            full_layout=DEMO_LAYOUT if args.demo_objects else None)
+    game = Game(width=args.cols, height=args.rows, layout=conditions.layout())
+    set_caption(conditions, args.participant)
+    rounds = None
+    if not args.no_telemetry:
+        rounds = RoundLog(game, condition=lambda: conditions.current,
+                          participant=args.participant, input_name=args.input,
+                          speed=args.speed)
     ticker = Ticker(cells_per_second=args.speed)
-    # The FP2 (if any) reports which pad squares are occupied: the d-pad
-    # panel mirrors it and the tutorial uses it. The keyboard has no pad.
     # `pad` is the floor pad itself (the FP2), which the tutorial needs for its
     # center and step-off lessons. The panel shows the FP2 when there is one,
     # otherwise the arrow keys, so it reacts to input either way.
@@ -187,7 +213,9 @@ def main():
         from objects.scanner import Scanner
 
         scanner = Scanner(args.camera)
-        renderer.placement_grid = True
+    renderer.placement_grid = scanner is not None and conditions.scanning_allowed
+    renderer.show_notice([conditions.describe()], seconds=5)
+    log.info("%s, participant %r", conditions.describe(), args.participant)
 
     tutorial = start_tutorial(game, pad, args.speed) if args.tutorial else None
 
@@ -223,13 +251,29 @@ def main():
                             game.resume()
                     elif event.key == pygame.K_F11:
                         pygame.display.toggle_fullscreen()
+                    elif event.key == pygame.K_F2 and game.state in (
+                            GameState.READY, GameState.GAME_OVER):
+                        conditions.toggle()
+                        game.load_layout(conditions.layout())
+                        renderer.placement_grid = (scanner is not None
+                                                   and conditions.scanning_allowed)
+                        set_caption(conditions, args.participant)
+                        log.info("switched to %s", conditions.describe())
+                        renderer.show_notice([conditions.describe()], seconds=5)
+                    elif event.key == pygame.K_h:
+                        if rounds is not None and rounds.assist():
+                            log.info("facilitator assist logged")
+                            renderer.show_notice(["Assist logged"], seconds=2)
                     elif event.key == pygame.K_c and game.state in (
                             GameState.READY, GameState.GAME_OVER):
-                        if scanner is None:
+                        if not conditions.scanning_allowed:
+                            renderer.show_notice(
+                                ["Baseline condition has no objects: F2 for full"])
+                        elif scanner is None:
                             renderer.show_notice(
                                 ["No camera: start with --camera N to scan markers"])
                         else:
-                            scan_objects(game, renderer, screen, scanner)
+                            scan_objects(game, renderer, screen, scanner, conditions)
                             clock.tick()   # don't count the scan as frame time
                 if keyboard is not None:
                     keyboard.handle_event(event)
@@ -242,7 +286,7 @@ def main():
                 tutorial.update(dt)
                 if tutorial.finished:
                     if not args.no_telemetry:
-                        write_tutorial_log(tutorial)
+                        write_tutorial_log(tutorial, participant=args.participant)
                     tutorial = None
                     ticker.reset()
                 else:
@@ -264,6 +308,8 @@ def main():
             renderer.draw(screen)
             pygame.display.flip()
     finally:
+        if rounds is not None:
+            rounds.close()
         for source in sources:
             source.close()
         if scanner is not None:

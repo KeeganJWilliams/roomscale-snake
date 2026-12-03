@@ -21,11 +21,12 @@ DEFAULT_DIR = pathlib.Path(__file__).parent / "logs"
 HEADER = ("step", "seconds", "wrong_turns", "retries", "skipped")
 
 
-def write_tutorial_log(tutorial, directory=None):
-    """Write the run to telemetry/logs/tutorial_<timestamp>.csv. Returns the
-    path, or None if it couldn't be written (never raises into the game)."""
+def write_tutorial_log(tutorial, directory=None, participant=""):
+    """Write the run to telemetry/logs/tutorial_<participant>_<timestamp>.csv.
+    Returns the path, or None if it couldn't be written (never raises)."""
     directory = pathlib.Path(directory or DEFAULT_DIR)
-    path = directory / f"tutorial_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+    who = f"{participant}_" if participant else ""
+    path = directory / f"tutorial_{who}{time.strftime('%Y%m%d_%H%M%S')}.csv"
     records = [r for r in tutorial.records if r.name != "done"]
     try:
         directory.mkdir(parents=True, exist_ok=True)
