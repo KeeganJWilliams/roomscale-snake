@@ -248,6 +248,111 @@ measured from "zone held" rather than "zone first seen". `Turn` carries
 `t_recv_ns` so Render can add the frame timestamp and close out the
 measurement.
 
+### Turn latency, sensor to screen
+
+Every turn in a real round (not the tutorial) is followed from the sensor
+to the screen and logged to `telemetry/logs/latency_<participant>_<time>.csv`.
+Summarize one or more logs against the O3 target:
+
+```
+python -m telemetry.latency_report "telemetry/logs/latency_*.csv"
+python -m telemetry.latency_report "telemetry/logs/latency_P03_*.csv" --source fp2
+```
+
+It reports median and 95th percentile for each stage:
+
+- **sensor -> command**: includes `debounce_ms`.
+- **sensor -> frame with the input**: the system latency the O3 target
+  (median <= 150 ms, p95 <= 250 ms) is checked against.
+- **waiting for the snake's next step**: the snake only moves once per
+  tick (about 1.2 s at the default speed), so a turn shows on its next
+  step. This is set by `--speed`, not by the hardware, so it's reported
+  separately.
+- **sensor -> snake visibly turns**: the total a player experiences.
+
+The software clock stops at the frame flip. The projector's own display
+lag, and the FP2's time before its event reaches the laptop, are on top;
+measure those once with 240 fps phone video.
+
+### Direction accuracy test
+
+O3 asks for at least 90% correct direction classification over at least 120
+scripted zone transitions:
+
+```
+python main.py --fullscreen --input fp2 --accuracy --participant T1
+python main.py --input fp2 --accuracy --trials 40 --seed 7     # shorter, repeatable
+```
+
+(Or press **F3** on the start screen.) The screen prompts a direction, the
+d-pad panel outlines that square, and the tester steps into it from the
+center. Each trial is scored correct, wrong (another direction was
+recognized) or missed (nothing within 3 s). Turns recognized while walking
+back to center count as false turns. The prompt order is balanced (equal
+numbers of each direction) and fixed by `--seed`.
+
+Keys: **X** discards the last trial when the *tester* stepped the wrong way
+(it's redone at the end, so human mistakes don't count against the
+sensor); **ESC** stops early (what's done is still saved); **SPACE** closes
+the results. Stepping off the pad cancels the current trial and reruns it.
+
+Each run is saved to `telemetry/logs/accuracy_<participant>_<time>.csv`.
+Combine runs (the 120 can be split across sessions) with:
+
+```
+python -m telemetry.accuracy_report "telemetry/logs/accuracy_*.csv"
+```
+
+Running it at two `debounce_ms` values (for example 150 and 60) and
+comparing with the latency report shows the accuracy/latency trade-off.
+
+### Soak test
+
+O3 asks for no unhandled failure during a 15-minute run:
+
+```
+python main.py --fullscreen --input both --demo-objects --soak       # 15 minutes
+python main.py --soak 2 --speed 4                                    # quick check
+```
+
+An autopilot plays unattended through the normal input path (it avoids
+walls and itself, goes for food, and wanders through portals, keys and
+gates). Rounds restart on their own, and the game is paused and resumed
+now and then. With the FP2 connected, it keeps running the whole time, and
+an empty pad is counted as a dropout instead of pausing the game. A status
+line shows progress; ESC stops early, which counts as a fail.
+
+The run FAILs on any unhandled exception (traceback in the report) or any
+error logged along the way. It also reports frame stalls over 250 ms, the
+worst frame time, and memory each minute. Results go to
+`telemetry/logs/soak_<time>_summary.txt` and a per-minute
+`soak_<time>.csv`. For the real test, run it on the Aware Home setup with
+the projector and FP2 attached.
+
+### Registration error
+
+O3 asks for a median projection-registration error of at most 5 cm across
+at least 12 control points:
+
+```
+python main.py --fullscreen --camera 1 --registration --cell-cm 8.26
+```
+
+(Or press **F4** on the start screen with `--camera` set.) The game projects
+the four calibration corners plus 12 test markers at known grid positions.
+The camera calibrates from the corners exactly as a level scan does, then
+locates each test marker; the error is how far that is from where the game
+drew it. That's how far off the game would be about a paper marker stuck
+in the same spot. Expect errors to grow toward the edges (lens distortion,
+a wall that isn't perfectly flat).
+
+`--cell-cm` is one projected grid cell in cm: measure the projected grid's
+width on the wall and divide by `--cols` (65 in / 20 = 8.26 cm when we
+measured). Without it, errors are shown in cells and the test can't pass.
+Take paper markers off the wall first. The results screen shows each point
+and its error; **R** measures again, **SPACE/ESC** closes it. Each run is
+saved to `telemetry/logs/registration_<time>.csv`.
+
 All timestamps on the input path come from `time.monotonic_ns()`
 (`input.base.now_ns`). Engine events use `time.perf_counter_ns()`, a
 different epoch - only subtract stamps from the same clock.

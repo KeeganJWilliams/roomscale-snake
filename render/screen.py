@@ -288,6 +288,52 @@ class ScreenRenderer:
             surface.blit(label, label.get_rect(center=(cx, y)))
             y += 50 if i == 0 else 36
 
+    # --- direction accuracy test ----------------------------------------------
+
+    def draw_accuracy(self, surface, test):
+        """Prompt screen for evaluation.AccuracyTest: one big instruction in
+        the board area, progress on top, and the d-pad panel outlining the
+        square to step into."""
+        surface.fill(BACKGROUND)
+        cell, left, top, panel = self._layout(surface)
+        grid = self.game.grid
+        board = pygame.Rect(left, top, cell * grid.width, cell * grid.height)
+        pygame.draw.rect(surface, BORDER, board, 2)
+
+        s = test.stats()
+        done = min(len(test.trials), test.total)
+        status = (f"Accuracy test  {done}/{test.total}   correct {s['correct']}   "
+                  "X = tester stepped wrong (redo)   ESC = stop")
+        surface.blit(self.small_font.render(status, True, SCAN_TEXT), (12, 10))
+
+        title, subtitle, tone = test.prompt_lines()
+        color = {"good": SNAKE_HEAD, "bad": FOOD, "warn": WARNING}.get(tone, TEXT)
+        font = self.big_font if tone in ("prompt", "good", "bad") else self.prompt_font
+        label = font.render(title, True, color)
+        surface.blit(label, label.get_rect(center=(board.centerx, board.centery - 30)))
+        if subtitle:
+            sub = self.font.render(subtitle, True, SCAN_TEXT)
+            surface.blit(sub, sub.get_rect(center=(board.centerx, board.centery + 20)))
+
+        if test.complete:
+            lines = [f"{d}: {ok}/{n}" for d, (ok, n) in s["per_direction"].items()]
+            lines.append("mistakes: " + (", ".join(
+                f"{e}->{g} x{n}" for (e, g), n in s["mistakes"].most_common()) or "none"))
+            lines.append("X = redo the last trial    SPACE / ESC = done")
+            y = board.centery + 60
+            for line in lines:
+                text = self.small_font.render(line, True, SCAN_TEXT)
+                surface.blit(text, text.get_rect(center=(board.centerx, y)))
+                y += 28
+
+        if panel is not None:
+            self.pad_target = test.target_zone
+            try:
+                self._draw_dpad(surface, panel)
+            finally:
+                self.pad_target = None
+        self._draw_notice(surface)
+
     # --- tutorial -------------------------------------------------------------
 
     def draw_tutorial(self, surface, tutorial):
@@ -383,6 +429,67 @@ class ScreenRenderer:
                                  SCAN_TEXT)
         surface.blit(label, label.get_rect(center=(surface.get_width() // 2,
                                                    top + cell * grid.height // 2)))
+
+    # --- registration error test ----------------------------------------------
+
+    def draw_registration(self, surface, points):
+        """Calibration screen plus test markers at known grid positions
+        (evaluation.registration). The label goes above the board so it
+        can't cover a marker."""
+        surface.fill(CALIBRATION_BG)
+        cell, left, top, _panel = self._layout(surface)
+        grid = self.game.grid
+        squares = [(i, t) for i, t in corner_targets(grid.width, grid.height).items()]
+        squares += [(p.id, p.square()) for p in points]
+        for marker_id, (gx, gy, size) in squares:
+            px = max(6, round(size * cell))
+            surface.blit(self._calibration_marker(marker_id, px),
+                         (round(left + gx * cell), round(top + gy * cell)))
+        label = self.small_font.render("Measuring registration... keep clear of the wall",
+                                       True, SCAN_TEXT)
+        surface.blit(label, (12, 10))
+
+    def draw_registration_result(self, surface, result):
+        """Each control point: a ring where the game drew it, a dot where the
+        camera pipeline put it, and its error. Green within the target."""
+        from evaluation.registration import TARGET_CM
+
+        surface.fill(BACKGROUND)
+        cell, left, top, _panel = self._layout(surface)
+        grid = self.game.grid
+        pygame.draw.rect(surface, BORDER, (left, top, cell * grid.width, cell * grid.height), 2)
+
+        def screen(x, y):
+            return round(left + x * cell), round(top + y * cell)
+
+        for r in result.points:
+            expected = screen(r.point.x, r.point.y)
+            if r.measured is None:
+                pygame.draw.circle(surface, FOOD, expected, max(6, cell // 3), 2)
+                text = "not seen"
+                color = FOOD
+            else:
+                err = r.error_cells
+                cm = result.to_cm(err)
+                ok = cm is None or cm <= TARGET_CM
+                color = SNAKE_HEAD if ok else FOOD
+                pygame.draw.circle(surface, BORDER, expected, max(6, cell // 3), 2)
+                pygame.draw.line(surface, color, expected, screen(*r.measured), 2)
+                pygame.draw.circle(surface, color, screen(*r.measured), 4)
+                text = f"{cm:.1f} cm" if cm is not None else f"{err:.2f} cells"
+            label = self.small_font.render(text, True, color)
+            surface.blit(label, label.get_rect(midtop=(expected[0], expected[1] + cell // 2)))
+
+        y = 8
+        for i, line in enumerate(result.summary_lines()):
+            color = TEXT if i == 0 else SCAN_TEXT
+            text = self.font.render(line, True, color) if i == 0 else \
+                self.small_font.render(line, True, color)
+            surface.blit(text, (12, y))
+            y += text.get_height() + 2
+        hint = self.small_font.render("R = measure again    SPACE / ESC = done", True, SCAN_TEXT)
+        surface.blit(hint, hint.get_rect(bottomleft=(12, surface.get_height() - 8)))
+        self._draw_notice(surface)
 
     def _calibration_marker(self, marker_id, px):
         key = (marker_id, px)

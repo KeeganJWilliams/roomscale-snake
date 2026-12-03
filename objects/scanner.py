@@ -101,6 +101,11 @@ class Scanner:
         """Capture frames and analyze them. Call while the calibration screen
         is showing. tick() is called between frames (e.g. pygame.event.pump)
         so the window stays responsive."""
+        return analyze(self.capture(tick), width, height, reserved, self.min_fraction)
+
+    def capture(self, tick=None):
+        """Grab `frames` frames once the screen has settled; returns one list
+        of Detections per frame. Raises ScanError if the camera fails."""
         cap = self._camera()
 
         # Throw away frames for a moment: the camera buffers old frames, and
@@ -121,7 +126,7 @@ class Scanner:
             detections.append(self.detector.detect(frame))
             if tick:
                 tick()
-        return analyze(detections, width, height, reserved, self.min_fraction)
+        return detections
 
     def close(self):
         if self._cap is not None:

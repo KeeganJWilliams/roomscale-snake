@@ -37,6 +37,8 @@ from input import PlayerFound, PlayerLost, Turn
 from input.keyboard import KeyboardInput
 from render.screen import ScreenRenderer
 from study import CONDITIONS, Conditions
+from telemetry.accuracy_report import write_accuracy_log
+from telemetry.latency_log import LatencyLog
 from telemetry.round_log import RoundLog
 from telemetry.tutorial_log import write_tutorial_log
 
@@ -79,7 +81,7 @@ def parse_args():
                         help="replay a scripted FP2 event file instead of the sensor")
     parser.add_argument("--no-telemetry", action="store_true",
                         help="write no logs to telemetry/logs/ (FP2 zone events, "
-                             "rounds, tutorial runs)")
+                             "rounds, turn latency, tutorial runs)")
     parser.add_argument("--condition", choices=CONDITIONS, default="full",
                         help="study condition: full (physical objects) or baseline "
                              "(movement only, empty board). F2 switches between rounds")
@@ -92,6 +94,23 @@ def parse_args():
                              "press C between rounds to scan")
     parser.add_argument("--tutorial", action="store_true",
                         help="start in the tutorial (it's also on T between rounds)")
+    parser.add_argument("--accuracy", action="store_true",
+                        help="start the direction accuracy test (O3; also F3 between "
+                             "rounds). X redoes a trial the tester stepped wrong")
+    parser.add_argument("--trials", type=int, default=120,
+                        help="accuracy test: number of prompts (default 120)")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="accuracy test: fixed prompt order, to repeat a run exactly")
+    parser.add_argument("--registration", action="store_true",
+                        help="measure projection registration error (O3; also F4 "
+                             "between rounds). Needs --camera")
+    parser.add_argument("--cell-cm", type=float, default=None,
+                        help="size of one projected grid cell in cm (projected grid "
+                             "width / --cols), so registration errors are in cm")
+    parser.add_argument("--soak", type=float, nargs="?", const=15.0, metavar="MINUTES",
+                        help="soak test (O3): an autopilot plays unattended for MINUTES "
+                             "(default 15) and the run is checked for crashes, logged "
+                             "errors, frame stalls and memory growth")
     return parser.parse_args()
 
 
@@ -102,6 +121,41 @@ def start_tutorial(game, pad, speed):
     return Tutorial(game.width, game.height, has_pad=pad is not None,
                     pad_zones=(lambda: pad.zone_state().occupied) if pad is not None
                     else None, speed=speed)
+
+
+def start_accuracy(args, pad):
+    from evaluation import AccuracyTest
+
+    test = AccuracyTest(trials=args.trials, has_pad=pad is not None,
+                        pad_zones=(lambda: pad.zone_state().occupied) if pad is not None
+                        else None, seed=args.seed)
+    log.info("accuracy test started: %d trials, seed %d (%s)", test.total, test.seed,
+             "FP2 pad" if pad is not None else "keyboard")
+    return test
+
+
+def measure_registration(game, renderer, screen, scanner, cell_cm):
+    """Project the corners plus 12 test markers, capture, and measure how far
+    the camera pipeline puts each one from where it was drawn. Returns the
+    result, or None (with a notice) if the camera or calibration failed."""
+    from evaluation.registration import (CalibrationError, control_points, measure,
+                                         write_registration_log)
+    from objects.scanner import ScanError
+
+    points = control_points(game.width, game.height)
+    renderer.draw_registration(screen, points)
+    pygame.display.flip()
+    try:
+        detections = scanner.capture(tick=pygame.event.pump)
+        result = measure(detections, game.width, game.height, points, cell_cm=cell_cm)
+    except (ScanError, CalibrationError) as exc:
+        log.warning("registration test failed: %s", exc)
+        renderer.show_notice([f"Registration test failed: {exc}"])
+        return None
+    for line in result.summary_lines():
+        log.info("registration: %s", line)
+    write_registration_log(result)
+    return result
 
 
 def scan_objects(game, renderer, screen, scanner, conditions):
@@ -162,11 +216,12 @@ def build_sources(args):
 
 
 def apply_command(game, command):
-    """Feed one input Command to the Engine."""
+    """Feed one input Command to the Engine. For a Turn, returns whether the
+    engine accepted it (it ignores reversals and turns between rounds)."""
     if isinstance(command, Turn):
         # Reversing into itself is the Engine's rule to enforce, not the
         # adapter's, so just hand the direction over.
-        game.set_direction(command.direction)
+        return game.set_direction(command.direction)
     elif isinstance(command, PlayerLost):
         log.info("player left the pad: pausing")
         game.pause(reason="player_lost")
@@ -196,11 +251,13 @@ def main():
                             full_layout=DEMO_LAYOUT if args.demo_objects else None)
     game = Game(width=args.cols, height=args.rows, layout=conditions.layout())
     set_caption(conditions, args.participant)
-    rounds = None
+    rounds = latency = None
     if not args.no_telemetry:
         rounds = RoundLog(game, condition=lambda: conditions.current,
                           participant=args.participant, input_name=args.input,
                           speed=args.speed)
+        # Every turn, sensor to screen (O3). Not during the tutorial.
+        latency = LatencyLog(game, participant=args.participant)
     ticker = Ticker(cells_per_second=args.speed)
     # `pad` is the floor pad itself (the FP2), which the tutorial needs for its
     # center and step-off lessons. The panel shows the FP2 when there is one,
@@ -218,6 +275,23 @@ def main():
     log.info("%s, participant %r", conditions.describe(), args.participant)
 
     tutorial = start_tutorial(game, pad, args.speed) if args.tutorial else None
+    accuracy = start_accuracy(args, pad) if args.accuracy else None
+
+    registration = None      # results screen of the registration test, while open
+    want_registration = args.registration
+    if want_registration and scanner is None:
+        print("--registration needs --camera", file=sys.stderr)
+        want_registration = False
+
+    soak = None
+    if args.soak is not None:
+        from evaluation.soak import Autopilot, SoakTest
+
+        # Added after the pad was picked, so the autopilot is never taken for
+        # the floor pad. It steers through the normal input path.
+        sources.append(Autopilot(game))
+        soak = SoakTest(game, minutes=args.soak)
+        tutorial = accuracy = None
 
     running = True
     try:
@@ -227,6 +301,28 @@ def main():
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
+                elif event.type == pygame.KEYDOWN and registration is not None:
+                    # Registration results: R measures again, SPACE/ESC closes.
+                    if event.key == pygame.K_r:
+                        want_registration = True
+                    elif event.key in (pygame.K_SPACE, pygame.K_ESCAPE):
+                        registration = None
+                    elif event.key == pygame.K_F11:
+                        pygame.display.toggle_fullscreen()
+                    continue   # no steering keys on the results screen
+                elif event.type == pygame.KEYDOWN and accuracy is not None:
+                    # Accuracy test keys: ESC stops (or leaves the results),
+                    # SPACE leaves the results, X redoes a tester mistake.
+                    if event.key == pygame.K_ESCAPE:
+                        accuracy.abort()
+                    elif event.key == pygame.K_SPACE and accuracy.complete:
+                        accuracy.leave()
+                    elif event.key == pygame.K_x:
+                        if accuracy.discard_last():
+                            renderer.show_notice(["Last trial discarded; it will be redone"],
+                                                 seconds=2)
+                    elif event.key == pygame.K_F11:
+                        pygame.display.toggle_fullscreen()
                 elif event.type == pygame.KEYDOWN and tutorial is not None:
                     # Tutorial keys: ESC leaves it, N skips a step (facilitator).
                     if event.key == pygame.K_ESCAPE:
@@ -241,6 +337,16 @@ def main():
                     elif event.key == pygame.K_t and game.state in (
                             GameState.READY, GameState.GAME_OVER):
                         tutorial = start_tutorial(game, pad, args.speed)
+                    elif event.key == pygame.K_F3 and game.state in (
+                            GameState.READY, GameState.GAME_OVER):
+                        accuracy = start_accuracy(args, pad)
+                    elif event.key == pygame.K_F4 and game.state in (
+                            GameState.READY, GameState.GAME_OVER):
+                        if scanner is None:
+                            renderer.show_notice(
+                                ["No camera: start with --camera N for the registration test"])
+                        else:
+                            want_registration = True
                     elif event.key == pygame.K_SPACE and game.state in (
                             GameState.READY, GameState.GAME_OVER):
                         game.start()
@@ -280,6 +386,31 @@ def main():
 
             commands = [c for source in sources for c in source.poll()]
 
+            if want_registration:
+                want_registration = False
+                result = measure_registration(game, renderer, screen, scanner, args.cell_cm)
+                registration = result if result is not None else registration
+                clock.tick()   # don't count the capture as frame time
+            if registration is not None:
+                renderer.draw_registration_result(screen, registration)
+                pygame.display.flip()
+                continue
+
+            if accuracy is not None:
+                for command in commands:
+                    accuracy.handle(command)
+                accuracy.update(dt)
+                if accuracy.finished:
+                    if not args.no_telemetry and accuracy.trials:
+                        write_accuracy_log(accuracy, participant=args.participant,
+                                           input_name=args.input)
+                    accuracy = None
+                    ticker.reset()
+                else:
+                    renderer.draw_accuracy(screen, accuracy)
+                    pygame.display.flip()
+                    continue
+
             if tutorial is not None:
                 for command in commands:
                     tutorial.handle(command)
@@ -295,7 +426,15 @@ def main():
                     continue
 
             for command in commands:
-                apply_command(game, command)
+                if soak is not None and isinstance(command, (PlayerLost, PlayerFound)):
+                    # Unattended: an empty pad is counted, not paused on.
+                    if isinstance(command, PlayerLost):
+                        soak.player_lost_seen()
+                    continue
+                was_playing = game.state is GameState.PLAYING
+                accepted = apply_command(game, command)
+                if latency is not None and isinstance(command, Turn):
+                    latency.command(command, accepted, was_playing)
 
             if game.state is GameState.PLAYING:
                 for _ in range(ticker.update(dt)):
@@ -305,16 +444,34 @@ def main():
                 # would lurch forward when play resumes.
                 ticker.reset()
 
+            if soak is not None:
+                soak.frame(dt)
+                renderer.show_notice([soak.status_line()], seconds=2)
+                if soak.finished:
+                    running = False
+
             renderer.draw(screen)
             pygame.display.flip()
+            if latency is not None:
+                latency.frame()
+    except Exception as exc:
+        if soak is not None:
+            soak.record_crash(exc)   # the report says what broke, then re-raise
+        raise
     finally:
+        if soak is not None and not soak.finished:
+            soak.finish()            # quit early: reported as stopped early
         if rounds is not None:
             rounds.close()
+        if latency is not None:
+            latency.close()
         for source in sources:
             source.close()
         if scanner is not None:
             scanner.close()
         pygame.quit()
+    if soak is not None:
+        return 0 if soak.passed else 1
     return 0
 
 
