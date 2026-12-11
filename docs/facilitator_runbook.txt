@@ -1,0 +1,133 @@
+ROOM-SCALE SNAKE: FACILITATOR RUNBOOK (internal, not for the report)
+====================================================================
+How to run a user study session and collect the data. The protocol that
+goes in the report's appendix is docs/user_study_form.txt.
+
+
+A. ONCE, BEFORE THE FIRST SESSION
+---------------------------------
+1. Build the Google Form from docs/user_study_form.txt, section 3.
+   - EVERY question title must start with its item number, exactly like
+     "4.1 Steering the snake with my body was easy." The analysis script
+     uses the numbers to tell Version 1 answers from Version 2 answers.
+   - Put section 0 (participant ID, date, condition played first) at the
+     top. The facilitator fills it in before handing the form over.
+   - Rating items: "Linear scale" 1 to 7, labels "Strongly disagree" /
+     "Strongly agree". TLX items: linear scale 0 to 10.
+   - Make section 4, then duplicate it for section 5 and RENUMBER every
+     title in the copy to 5.1, 5.2, ... 5.14. (Easy to forget.)
+   - Responses tab -> link to a Google Sheet.
+2. Make a private shared Google Drive folder for the study data.
+3. Keep the participant ID -> name list on paper or with one person only.
+   Never put names in the form, the logs or the Drive folder.
+4. Game laptop at the Aware Home:
+     python -m pip install -r requirements.txt
+     python -m objects.list_cameras          (find the camera number)
+   The FP2 must be paired with this laptop (README, "FP2 setup").
+5. Do one full practice session with a teammate as the participant (use
+   ID TEST1; the analysis ignores IDs that aren't P01, P02, ...).
+
+
+B. SCHEDULE (counterbalancing)
+------------------------------
+  Participant   Plays first   Start the game with
+  P01           full          --condition full
+  P02           baseline      --condition baseline
+  P03           full          --condition full
+  P04           baseline      --condition baseline
+  P05           full          --condition full
+  P06           baseline      --condition baseline
+  P07           full          --condition full
+  P08           baseline      --condition baseline
+
+Aim for an even number of participants so both orders are equal.
+
+
+C. EACH SESSION, STEP BY STEP
+-----------------------------
+Before the participant arrives
+  [ ] Projector on, room lights dimmed, paper markers on the wall
+  [ ] Nobody standing on the floor pad except the participant, later
+  [ ] Start the game (change P01 and the condition per the schedule):
+        python main.py --fullscreen --input both --camera 1 --participant P01 --condition full
+      --input both keeps the keyboard working for you; the participant
+      steers only with the floor pad.
+  [ ] Check the window title / notice shows the right condition.
+  [ ] Scan the markers:
+        - starting in full: press C
+        - starting in baseline: press F2 (to full), C (scan), F2 (back)
+      The scan is kept for the whole session.
+  [ ] Fresh observation sheet (docs/user_study_form.txt, part 5)
+
+With the participant
+  1. Welcome. Open the form, fill section 0 yourself, then hand it over
+     for consent and background (sections 1-2).
+  2. Explain the pad: center square plus four direction squares; stepping
+     toward the wall is UP. Don't explain anything else.
+  3. Press T for the tutorial. Only help if they're stuck; N skips a step
+     (it's logged as assisted). Then form section 3.
+  4. Version 1: SPACE starts a round, SPACE again after a game over.
+     Play about 5 minutes. Press H EVERY time you help them during a round.
+     Tally sensor misreads and rescans on the observation sheet.
+  5. Form section 4.
+  6. Press F2 to switch condition (between rounds only). Check the notice.
+     Version 2: about 5 minutes, same as step 4. Then form section 5.
+  7. Form section 6.
+  8. Interview (protocol part 4). Notes, plus audio if they agreed (1.2).
+  9. Press ESC to quit the game. Thank them.
+
+Keys
+  T tutorial   SPACE start round   P pause   F2 switch condition
+  H log an assist   C scan markers   N skip tutorial step   ESC quit / leave
+
+
+D. AFTER EACH SESSION: BACK UP THE DATA
+---------------------------------------
+The game's logs are NOT in git (telemetry/logs/ is ignored), so they only
+exist on the game laptop until you copy them.
+  [ ] Copy telemetry/logs/*_P01_* (rounds, tutorial, latency) into the
+      Drive folder, in a subfolder per participant.
+  [ ] Also copy that session's fp2_zones_<time>.csv (it has no participant
+      in its name; match it by time).
+  [ ] Add the observation tallies to study/observations.csv (copy
+      study/observations_template.csv; one row per participant and
+      version: 1 = played first).
+  [ ] Type up interview notes the same day, labeled with the participant ID.
+
+
+E. AFTER ALL SESSIONS: ANALYSIS
+-------------------------------
+1. Google Sheet with the responses -> File -> Download -> CSV.
+2. Put all participants' game logs back in one folder (or use
+   telemetry/logs on the game laptop).
+3. Run:
+     python -m pip install matplotlib        (once, for the chart)
+     python -m study.analyze --form responses.csv --logs telemetry/logs --observations study/observations.csv
+   Optional: --full-round-s 300 to count a "full round" only if it lasted
+   5 minutes of play (default: any round played to its end).
+4. Results go to study_results/:
+     report.md            goal table, full vs. baseline comparison,
+                          preference, keyword counts
+     per_participant.png  chart for the report
+     per_participant.csv  every measure per participant
+     qualitative.csv      every open-ended answer, one per row, with a
+                          blank "theme" column
+5. Qualitative analysis (affinity diagram):
+   - Paste qualitative.csv rows and interview notes onto sticky notes
+     (Miro/Mural), one idea per note, labeled with ID and condition.
+   - Two teammates group them into themes separately, then agree.
+   - Fill the "theme" column, count PEOPLE per theme, pick 1-2 quotes each.
+6. Technical (O3) results: see README "Telemetry (objective O3)".
+
+
+F. IF SOMETHING GOES WRONG
+--------------------------
+- FP2 disconnects: the game pauses and reconnects by itself. Note it on
+  the observation sheet. If it doesn't come back, end that version, and
+  mark the session in the notes so it can be excluded or discussed.
+- Wrong condition started: press ESC, restart with the right flag. The
+  partial round is logged as "quit".
+- Wrong participant ID: rename the log files afterwards
+  (rounds_WRONG_... -> rounds_P03_...) and edit the participant column.
+- The participant wants to stop: stop. Keep what was collected only if
+  they agree.
