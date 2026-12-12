@@ -42,7 +42,7 @@ no key is down). It needs a widescreen window or display; at 4:3 sizes like
 
 Layout: `engine/` (grid, tick loop, snake, collisions, game states),
 `input/` (keyboard + FP2), `render/` (pygame drawing, homography later),
-`objects/` (ArUco), `ambient/` (Home Assistant events), `telemetry/`
+`objects/` (ArUco), `ambient/` (sound effects + ambient display), `telemetry/`
 (latency logs for objective O3).
 
 Every input source produces the same `Command`s - `Turn`, `PlayerLost`,
@@ -224,8 +224,46 @@ the pad, portals/keys/gates used, assists, the objects on the board, input
 and speed. Tutorial runs go to `tutorial_<participant>_<time>.csv`.
 `--no-telemetry` turns all logging off.
 
-Ambient code should only react when `Conditions.ambient_enabled` is true
+Ambient code only reacts when `Conditions.ambient_enabled` is true
 (see `study/conditions.py`).
+
+## Ambient feedback
+
+Two output classes react to game events (objective O2), in the full
+condition only:
+
+- **Sound**: synthesized effects (start, food, crash, win, portal, key,
+  gate) through a local speaker with `pygame.mixer`. No audio files.
+- **Ambient display**: a second window that glows with each event's color
+  (portal colors match the projection) and shows the score. It stands in
+  for the Hue edge-glow, which couldn't be reached on the Aware Home network.
+
+With one HDMI port: set Windows to **Extend** (Win+P), put the game on the
+projector and the ambient display on the laptop screen, turned toward the
+player:
+
+```
+python main.py --fullscreen --display 1 --ambient-display 0 --demo-objects
+```
+
+Without `--ambient-display` it opens as a normal window (drag it where you
+want, **F9** toggles fullscreen). Closing it doesn't stop the game.
+`--ambient sound|display|off` picks the outputs. Ambient only listens to
+engine events, never changes game state, and a failing device is logged
+and skipped.
+
+Every cue on every output is logged to `telemetry/logs/ambient_<time>.csv`
+(event time, output time, ok/failed). For O3 (>= 100 triggers, >= 95%
+successful, p95 <= 750 ms), let the autopilot generate the triggers and
+summarize:
+
+```
+python main.py --soak 5 --demo-objects --speed 8
+python -m telemetry.ambient_report telemetry/logs/ambient_*.csv
+```
+
+Latency is measured to `play()` / the frame flip; the speaker's and the
+screen's own lag are on top (phone video if you want that number).
 
 ## Telemetry (objective O3)
 

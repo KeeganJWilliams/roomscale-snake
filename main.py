@@ -24,9 +24,18 @@ With --input fp2 the sensor runs on a background thread; if it is
 unreachable the game pauses and keeps retrying rather than crashing.
 
 --demo-objects adds sample portals, keys, and gates for play-testing.
+
+Ambient feedback (full condition only): sound effects plus an ambient
+display window that flashes each event's color and shows the score. With
+Windows set to Extend, put the game on the projector and the ambient
+display on the laptop screen (F9 toggles its fullscreen):
+
+    python main.py --fullscreen --display 1 --ambient-display 0
+    python main.py --ambient sound      # or display, or off
 """
 
 import argparse
+import os
 import logging
 import sys
 
@@ -107,6 +116,18 @@ def parse_args():
     parser.add_argument("--cell-cm", type=float, default=None,
                         help="size of one projected grid cell in cm (projected grid "
                              "width / --cols), so registration errors are in cm")
+    parser.add_argument("--display", type=int, default=0, metavar="N",
+                        help="monitor for the game window (0 = main screen). With "
+                             "Windows set to Extend, the projector is usually 1")
+    parser.add_argument("--ambient", choices=("on", "sound", "display", "off"),
+                        default="on",
+                        help="ambient feedback in the full condition: sound effects "
+                             "and/or the ambient display window (default on = both)")
+    parser.add_argument("--ambient-display", type=int, default=None, metavar="N",
+                        help="put the ambient display fullscreen on monitor N (e.g. "
+                             "0, the laptop screen, while the game is on the "
+                             "projector). Without it, it opens as a window; F9 "
+                             "toggles its fullscreen")
     parser.add_argument("--soak", type=float, nargs="?", const=15.0, metavar="MINUTES",
                         help="soak test (O3): an autopilot plays unattended for MINUTES "
                              "(default 15) and the run is checked for crashes, logged "
@@ -242,14 +263,35 @@ def main():
         print(f"input setup failed: {exc}", file=sys.stderr)
         return 2
 
+    # Clicking the ambient display (another monitor) must not minimize a
+    # fullscreen game window, which SDL does by default on focus loss.
+    os.environ.setdefault("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0")
+    if args.ambient != "off":
+        from ambient.outputs import pre_init_mixer
+
+        pre_init_mixer()
     pygame.init()
-    flags = pygame.FULLSCREEN if args.fullscreen else pygame.RESIZABLE
-    screen = pygame.display.set_mode(WINDOW_SIZE, flags)
-    clock = pygame.time.Clock()
 
     conditions = Conditions(args.condition,
                             full_layout=DEMO_LAYOUT if args.demo_objects else None)
     game = Game(width=args.cols, height=args.rows, layout=conditions.layout())
+
+    # Before the game window, so the game window opens last and has focus.
+    ambient = None
+    if args.ambient != "off":
+        import ambient as ambient_pkg
+        from telemetry.ambient_log import AmbientLog
+
+        ambient_log = None if args.no_telemetry else AmbientLog(
+            participant=args.participant, condition=lambda: conditions.current)
+        ambient = ambient_pkg.build(game, args.ambient,
+                                    enabled=lambda: conditions.ambient_enabled,
+                                    display=args.ambient_display, log_sink=ambient_log)
+    ambient_display = ambient.output("display") if ambient is not None else None
+
+    flags = pygame.FULLSCREEN if args.fullscreen else pygame.RESIZABLE
+    screen = pygame.display.set_mode(WINDOW_SIZE, flags, display=args.display)
+    clock = pygame.time.Clock()
     set_caption(conditions, args.participant)
     rounds = latency = None
     if not args.no_telemetry:
@@ -299,7 +341,15 @@ def main():
             dt = clock.tick(FPS) / 1000.0
 
             for event in pygame.event.get():
-                if event.type == pygame.QUIT:
+                if ambient_display is not None and ambient_display.handle_event(event):
+                    continue   # the ambient window was closed; the game goes on
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_F9:
+                    if ambient_display is not None:
+                        ambient_display.toggle_fullscreen()
+                    continue
+                if event.type in (pygame.QUIT, pygame.WINDOWCLOSE):
+                    # With the ambient window open, closing the game window
+                    # sends WINDOWCLOSE but no QUIT.
                     running = False
                 elif event.type == pygame.KEYDOWN and registration is not None:
                     # Registration results: R measures again, SPACE/ESC closes.
@@ -384,6 +434,9 @@ def main():
                 if keyboard is not None:
                     keyboard.handle_event(event)
 
+            if ambient is not None:
+                ambient.frame()   # draws flashes from last frame's events
+
             commands = [c for source in sources for c in source.poll()]
 
             if want_registration:
@@ -465,6 +518,8 @@ def main():
             rounds.close()
         if latency is not None:
             latency.close()
+        if ambient is not None:
+            ambient.close()
         for source in sources:
             source.close()
         if scanner is not None:
